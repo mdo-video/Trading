@@ -38,13 +38,13 @@ jobs:
           umask 077
           export TRADING_KEY_FILE="$RUNNER_TEMP/trading.p12"
           trap 'rm -f "$TRADING_KEY_FILE" "$RUNNER_TEMP/recovery-private.pem" "$RUNNER_TEMP/signing-password.enc" "$RUNNER_TEMP/signing-recovery.p12"; rm -rf "$RUNNER_TEMP/recovery"' EXIT
-          LATEST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and (.tag_name | startswith("v1.0.")))][0].tag_name // ""' | head -1)
+          LATEST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and (.tag_name | startswith("v1.0.")))][0].tag_name // ""' | sed -n '1p')
           BOOTSTRAP=false
           if [ -n "$KEY" ] && [ -n "$TRADING_KEY_PASSWORD" ]; then
             printf %s "$KEY" | base64 -d > "$TRADING_KEY_FILE"
           elif [ -n "$LATEST" ] && [ -n "$RECOVERY_KEY" ]; then
             printf '%s\n' "$RECOVERY_KEY" > "$RUNNER_TEMP/recovery-private.pem"
-            FIRST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(any(.assets[]; .name == "signing-recovery.p12")) | .tag_name' | head -1)
+            FIRST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(any(.assets[]; .name == "signing-recovery.p12")) | .tag_name' | sed -n '1p')
             test -n "$FIRST"
             gh release download "$FIRST" --pattern signing-recovery.p12 --pattern signing-password.enc --dir "$RUNNER_TEMP"
             export TRADING_KEY_PASSWORD=$(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/recovery-private.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/signing-password.enc")
@@ -58,11 +58,30 @@ jobs:
             cp "$TRADING_KEY_FILE" "$RUNNER_TEMP/recovery/signing-recovery.p12"
             printf %s "$TRADING_KEY_PASSWORD" | openssl pkeyutl -encrypt -pubin -inkey tools/recovery-public.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out "$RUNNER_TEMP/recovery/signing-password.enc"
             BOOTSTRAP=true
-          else
-            echo "::warning::Firma originale necessaria: configurare i secret prima della pubblicazione."
-            gradle assembleRelease --no-daemon
-            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$LATEST" ] && [ -z "$KEY" ] && [ -z "$TRADING_KEY_PASSWORD" ]; then
+            # The central MDO signer retains the original recovery key. Only the signed
+            # APK crosses repositories, never the secret or keystore password.
+            TAG="trading-signed-v1.0.$GITHUB_RUN_NUMBER-${GITHUB_SHA:0:12}"
+            echo "Waiting for MDO central signing: $TAG"
+            for i in {1..60}; do
+              if gh release download "$TAG" --repo mdo-video/MDO-App-Store --pattern Trading.apk --clobber --dir . 2>/dev/null; then break; fi
+              sleep 20
+            done
+            test -s Trading.apk || { echo "::error::Central signing not yet available; retry this run when the MDO signing job completes."; exit 1; }
+            SIGN="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+            AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+            INFO=$("$AAPT" dump badging Trading.apk | sed -n '1p')
+            [[ "$INFO" == "package: name='it.mdovideo.trading' versionCode='$GITHUB_RUN_NUMBER' versionName='1.0.$GITHUB_RUN_NUMBER'"* ]]
+            gh release download "$LATEST" --pattern Trading.apk --dir "$RUNNER_TEMP/previous"
+            OLD=$("$SIGN" verify --print-certs "$RUNNER_TEMP/previous/Trading.apk" | grep 'certificate SHA-256 digest')
+            NEW=$("$SIGN" verify --print-certs Trading.apk | grep 'certificate SHA-256 digest')
+            test -n "$OLD" && test "$OLD" = "$NEW"
+            echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
+          else
+            echo "::error::Signing configuration incomplete."
+            exit 1
           fi
           gradle assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk Trading.apk
@@ -94,3 +113,4 @@ jobs:
           else
             gh release create "$TAG" Trading.apk --latest --target "$GITHUB_SHA" --title "Trading 1.0.$GITHUB_RUN_NUMBER" --notes "Aggiornamento Trading."
           fi
+
