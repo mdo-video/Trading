@@ -369,6 +369,11 @@ private fun InvestmentsContent(
             InvestCalc.variazioneOggiPerc(online?.prezzo, online?.ieri))
     }
     val priced = rows.filter { it.importi != null }
+    val capitale = InvestCalc.capitalePortafoglio(items, eurUsd)
+    val capitaleLabel = capitale.totaleEuro?.let { InvestCalc.money(it.toDouble(), "EUR") } ?: listOfNotNull(
+        capitale.euro.takeIf { it.signum() != 0 }?.let { InvestCalc.money(it.toDouble(), "EUR") },
+        capitale.dollari.takeIf { it.signum() != 0 }?.let { InvestCalc.money(it.toDouble(), "USD") },
+    ).joinToString(" + ")
     val needsFx = priced.any { it.inv.valuta == "USD" } && eurUsd == null
     fun toEur(v: Double, valuta: String): Double = InvestCalc.toEuro(v, valuta, eurUsd ?: 1.0)
     val totalEur: Esito? = if (priced.isEmpty() || needsFx) null else
@@ -414,6 +419,7 @@ private fun InvestmentsContent(
                     Text(InvestCalc.money(totalEur.valoreLordo, "EUR"), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                     Column(Modifier.fillMaxWidth().prismaFluid(16.dp, cs.surfaceContainer, hero = false).padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Line("Capitale investito", capitaleLabel, bold = true)
                     Line(
                         if (totalEur.risultatoNetto >= 0.0) "Guadagno netto reale" else "Perdita netta reale",
                         InvestCalc.moneyNoSign(totalEur.risultatoNetto, "EUR"),
@@ -437,10 +443,18 @@ private fun InvestmentsContent(
                     )
                     }
                 } else if (priced.isNotEmpty()) {
+                    Line("Capitale investito", capitaleLabel, bold = true)
                     Text("Cambio EUR/USD non disponibile: non posso convertire in euro i titoli in dollari. Riprova ad aggiornare.", color = cs.error)
                     totalUsd?.let { Line("In dollari: valore · netto", InvestCalc.money(it.valoreLordo, "USD") + " · " + InvestCalc.moneyNoSign(it.risultatoNetto, "USD")) }
                 } else {
+                    Line("Capitale investito", capitaleLabel, bold = true)
                     Text("Prezzi non ancora disponibili.", color = cs.onSurfaceVariant)
+                }
+                if (items.isNotEmpty() && capitale.dollari.signum() != 0 && capitale.totaleEuro != null) {
+                    Text("Capitale in dollari convertito al cambio attuale.", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
+                if (priced.isNotEmpty() && priced.size < items.size) {
+                    Text("Valore e netto calcolati su ${priced.size} di ${items.size} titoli; il capitale comprende tutti i titoli.", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 if (portfolioDetails || totalEur == null) {
@@ -853,3 +867,4 @@ private fun PositionForm(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
     )
 }
+

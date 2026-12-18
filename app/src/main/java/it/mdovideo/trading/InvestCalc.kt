@@ -114,6 +114,23 @@ data class MarketSnapshot(val prezzi: Map<String, MarketQuote> = emptyMap(), val
 object InvestCalc {
     const val ALIQUOTA = 0.26
 
+    /** Capitale di tutte le posizioni, anche quando il prezzo corrente non è disponibile. */
+    data class CapitalePortafoglio(val euro: BigDecimal, val dollari: BigDecimal, val totaleEuro: BigDecimal?)
+
+    fun capitalePortafoglio(items: List<Investimento>, eurUsd: Double?): CapitalePortafoglio {
+        val euro = items.filterNot { it.valuta.equals("USD", true) }
+            .fold(BigDecimal.ZERO) { sum, inv -> sum + BigDecimal.valueOf(inv.capitaleInvestito) }
+        val dollari = items.filter { it.valuta.equals("USD", true) }
+            .fold(BigDecimal.ZERO) { sum, inv -> sum + BigDecimal.valueOf(inv.capitaleInvestito) }
+        val cambio = eurUsd?.takeIf { it.isFinite() && it > 0.0 }
+        val totale = when {
+            dollari.signum() == 0 -> euro
+            cambio == null -> null
+            else -> euro + dollari.divide(BigDecimal.valueOf(cambio), MathContext.DECIMAL128)
+        }
+        return CapitalePortafoglio(euro, dollari, totale)
+    }
+
     /** Variazione % di oggi rispetto alla chiusura di ieri; null se manca il prezzo o la chiusura di ieri. */
     fun variazioneOggiPerc(prezzo: Double?, ieri: Double?): Double? =
         if (prezzo == null || ieri == null || prezzo <= 0.0 || ieri <= 0.0) null else (prezzo - ieri) / ieri * 100.0
@@ -374,3 +391,4 @@ object InvestSorting {
         }
     }
 }
+

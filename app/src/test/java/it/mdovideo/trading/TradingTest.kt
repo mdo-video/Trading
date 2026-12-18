@@ -25,4 +25,17 @@ class TradingTest {
     @Test fun invalidBackup() {
         assertThrows(IllegalArgumentException::class.java) { TradingBackup.read("""{"app":"Other"}""") }
     }
+    @Test fun capitaleIncludeTutteLePosizioniESenzaPrezzi() {
+        val usd = pos.copy(capitaleInvestito = 110.0)
+        val eur = pos.copy(id = "2", ticker = "YYY", valuta = "EUR", capitaleInvestito = 30.0)
+        val capitale = InvestCalc.capitalePortafoglio(listOf(usd, eur), 1.1)
+        assertEquals(130.0, capitale.totaleEuro!!.toDouble(), 1e-10)
+        val senzaCambio = InvestCalc.capitalePortafoglio(listOf(usd, eur), null)
+        assertNull(senzaCambio.totaleEuro)
+        assertEquals(110.0, senzaCambio.dollari.toDouble(), 0.0)
+        assertEquals(30.0, senzaCambio.euro.toDouble(), 0.0)
+        assertEquals(30.0, InvestCalc.capitalePortafoglio(listOf(eur), null).totaleEuro!!.toDouble(), 0.0)
+        assertEquals(0.0, InvestCalc.capitalePortafoglio(emptyList(), null).totaleEuro!!.toDouble(), 0.0)
+    }
 }
+
