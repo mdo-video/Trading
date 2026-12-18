@@ -1,0 +1,96 @@
+name: Trading Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: trading-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Test
+        run: gradle testDebugUnitTest --no-daemon
+      - name: Build and verify signed APK
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ github.run_number }}
+          RECOVERY_KEY: ${{ secrets.MDO_STORE_RECOVERY_PRIVATE }}
+          KEY: ${{ secrets.TRADING_KEY_BASE64 }}
+          TRADING_KEY_PASSWORD: ${{ secrets.TRADING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export TRADING_KEY_FILE="$RUNNER_TEMP/trading.p12"
+          trap 'rm -f "$TRADING_KEY_FILE" "$RUNNER_TEMP/recovery-private.pem" "$RUNNER_TEMP/signing-password.enc" "$RUNNER_TEMP/signing-recovery.p12"; rm -rf "$RUNNER_TEMP/recovery"' EXIT
+          LATEST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and (.tag_name | startswith("v1.0.")))][0].tag_name // ""' | head -1)
+          BOOTSTRAP=false
+          if [ -n "$KEY" ] && [ -n "$TRADING_KEY_PASSWORD" ]; then
+            printf %s "$KEY" | base64 -d > "$TRADING_KEY_FILE"
+          elif [ -n "$LATEST" ] && [ -n "$RECOVERY_KEY" ]; then
+            printf '%s\n' "$RECOVERY_KEY" > "$RUNNER_TEMP/recovery-private.pem"
+            FIRST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(any(.assets[]; .name == "signing-recovery.p12")) | .tag_name' | head -1)
+            test -n "$FIRST"
+            gh release download "$FIRST" --pattern signing-recovery.p12 --pattern signing-password.enc --dir "$RUNNER_TEMP"
+            export TRADING_KEY_PASSWORD=$(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/recovery-private.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/signing-password.enc")
+            echo "::add-mask::$TRADING_KEY_PASSWORD"
+            mv "$RUNNER_TEMP/signing-recovery.p12" "$TRADING_KEY_FILE"
+          elif [ -z "$LATEST" ] && [ -z "$KEY" ] && [ -z "$TRADING_KEY_PASSWORD" ]; then
+            export TRADING_KEY_PASSWORD=$(openssl rand -hex 32)
+            echo "::add-mask::$TRADING_KEY_PASSWORD"
+            keytool -genkeypair -storetype PKCS12 -keystore "$TRADING_KEY_FILE" -storepass:env TRADING_KEY_PASSWORD -keypass:env TRADING_KEY_PASSWORD -alias trading -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=Trading,O=MDO,C=IT'
+            mkdir "$RUNNER_TEMP/recovery"
+            cp "$TRADING_KEY_FILE" "$RUNNER_TEMP/recovery/signing-recovery.p12"
+            printf %s "$TRADING_KEY_PASSWORD" | openssl pkeyutl -encrypt -pubin -inkey tools/recovery-public.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out "$RUNNER_TEMP/recovery/signing-password.enc"
+            BOOTSTRAP=true
+          else
+            echo "::warning::Firma originale necessaria: configurare i secret prima della pubblicazione."
+            gradle assembleRelease --no-daemon
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk Trading.apk
+          SIGN="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$SIGN" verify --print-certs Trading.apk
+          if [ -n "$LATEST" ]; then
+            gh release download "$LATEST" --pattern Trading.apk --dir "$RUNNER_TEMP/previous"
+            OLD=$("$SIGN" verify --print-certs "$RUNNER_TEMP/previous/Trading.apk" | grep 'certificate SHA-256 digest')
+            NEW=$("$SIGN" verify --print-certs Trading.apk | grep 'certificate SHA-256 digest')
+            test -n "$OLD" && test "$OLD" = "$NEW"
+          fi
+          if [ "$BOOTSTRAP" = true ]; then
+            mkdir -p recovery
+            cp "$RUNNER_TEMP/recovery/"* recovery/
+          fi
+          echo "bootstrap=$BOOTSTRAP" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        if: steps.build.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP: ${{ steps.build.outputs.bootstrap }}
+        run: |
+          set -euo pipefail
+          TAG="v1.0.$GITHUB_RUN_NUMBER"
+          if [ "$BOOTSTRAP" = true ]; then
+            gh release create "$TAG" Trading.apk recovery/signing-recovery.p12 recovery/signing-password.enc --draft --target "$GITHUB_SHA" --title "Trading 1.0.$GITHUB_RUN_NUMBER" --notes "Prima versione standalone. Backup della chiave di firma cifrato: installare solo Trading.apk."
+            gh release edit "$TAG" --draft=false --latest
+          else
+            gh release create "$TAG" Trading.apk --latest --target "$GITHUB_SHA" --title "Trading 1.0.$GITHUB_RUN_NUMBER" --notes "Aggiornamento Trading."
+          fi
